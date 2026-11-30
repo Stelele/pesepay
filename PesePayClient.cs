@@ -29,6 +29,10 @@ public class PesePayClient : IPesePayClient
     private readonly ConcurrentDictionary<CurrencyCode, (DateTimeOffset FetchedAt, Dictionary<string, (decimal Min, decimal Max)> ByCode)> _limits = new();
     private static readonly TimeSpan LimitsLifetime = TimeSpan.FromHours(1);
 
+    // After a failed read the check is skipped for this long instead of retrying the
+    // payment-methods call (up to the client timeout) before every payment.
+    private static readonly TimeSpan FailedLimitsLifetime = TimeSpan.FromMinutes(5);
+
     /// <summary>
     /// Omari's second step: posting the customer's SMS code here is what debits the wallet.
     /// Outside the payments-engine API (plain JSON, no encryption) and production-only.
@@ -100,22 +104,24 @@ public class PesePayClient : IPesePayClient
     }
 
     /// <summary>
-    /// A Zimbabwe number in the international form Omari requires (2637XXXXXXXX).
+    /// A Zimbabwe mobile number in the international form Omari requires (2637XXXXXXXX).
     /// Omari rejects the local form (0771234567). Accepts 0771234567, 771234567,
-    /// +263 77 123 4567 and 00263771234567; anything else is returned as bare digits.
+    /// +263 77 123 4567 and 00263771234567; anything else throws, since Omari would refuse it.
     /// </summary>
     internal static string ToOmariMsisdn(string phoneNumber)
     {
         var digits = new string(phoneNumber.Where(char.IsAsciiDigit).ToArray());
         if (digits.StartsWith("00263", StringComparison.Ordinal))
             digits = digits[2..];
-        if (digits.StartsWith("263", StringComparison.Ordinal))
-            return digits;
-        if (digits.StartsWith('0') && digits.Length == 10)
-            return "263" + digits[1..];
         if (digits.Length == 9 && digits.StartsWith('7'))
-            return "263" + digits;
-        return digits;
+            digits = "263" + digits;
+        else if (digits.StartsWith('0') && digits.Length == 10)
+            digits = "263" + digits[1..];
+
+        if (digits.Length == 12 && digits.StartsWith("2637", StringComparison.Ordinal))
+            return digits;
+        throw new PesePayException(
+            $"'{phoneNumber}' is not a Zimbabwe mobile number Omari accepts (07XXXXXXXX or 2637XXXXXXXX).");
     }
 
     /// <summary>
@@ -137,24 +143,30 @@ public class PesePayClient : IPesePayClient
     private async Task<Dictionary<string, (decimal Min, decimal Max)>?> GetLimitsAsync(
         CurrencyCode currency, CancellationToken ct)
     {
-        if (_limits.TryGetValue(currency, out var cached) && DateTimeOffset.UtcNow - cached.FetchedAt < LimitsLifetime)
-            return cached.ByCode;
+        if (_limits.TryGetValue(currency, out var cached))
+        {
+            var lifetime = cached.ByCode.Count > 0 ? LimitsLifetime : FailedLimitsLifetime;
+            if (DateTimeOffset.UtcNow - cached.FetchedAt < lifetime)
+                return cached.ByCode;
+        }
+
+        Dictionary<string, (decimal Min, decimal Max)> byCode = [];
         try
         {
             var result = await GetPaymentMethodsAsync(currency.ToString(), ct);
-            if (!result.IsSuccess || result.Data is null)
-                return null;
-            var byCode = result.Data
-                .Where(m => !string.IsNullOrEmpty(m.Code) && m.MaximumAmount > 0)
-                .GroupBy(m => m.Code)
-                .ToDictionary(g => g.Key, g => (g.First().MinimumAmount, g.First().MaximumAmount));
-            _limits[currency] = (DateTimeOffset.UtcNow, byCode);
-            return byCode;
+            if (result.IsSuccess && result.Data is not null)
+                byCode = result.Data
+                    .Where(m => !string.IsNullOrEmpty(m.Code) && m.MaximumAmount > 0)
+                    .GroupBy(m => m.Code)
+                    .ToDictionary(g => g.Key, g => (g.First().MinimumAmount, g.First().MaximumAmount));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return null;
+            // Unreadable limits: PesePay stays the judge. Remembered (empty) below.
         }
+
+        _limits[currency] = (DateTimeOffset.UtcNow, byCode);
+        return byCode;
     }
 
     private static async Task EnsureSuccessAsync(HttpResponseMessage response)
@@ -326,9 +338,11 @@ public class PesePayClient : IPesePayClient
             {
             }
 
-            if (result is null || (result.TransactionStatus is null && !response.IsSuccessStatusCode))
+            // Without a status the reply isn't a charge result, even on a 2xx: callers must be
+            // able to tell "declined" from "couldn't read the answer".
+            if (result?.TransactionStatus is null)
                 throw new HttpRequestException(
-                    $"Response status code does not indicate success: {(int)response.StatusCode} ({response.ReasonPhrase}). Body: {body}");
+                    $"Unreadable Omari charge response: {(int)response.StatusCode} ({response.ReasonPhrase}). Body: {body}");
 
             return PesepayResult<OmariChargeResponse>.Ok(result);
         }

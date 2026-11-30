@@ -113,6 +113,16 @@ public class CodeMethodTests
         Assert.Equal("263771234567", PesePayClient.ToOmariMsisdn(raw));
     }
 
+    [Theory]
+    [InlineData("2771234567")]
+    [InlineData("07712345678")]
+    [InlineData("441234567890")]
+    [InlineData("0242123456")]
+    public void Unrecognised_Omari_Numbers_Throw(string raw)
+    {
+        Assert.Throws<PesePayException>(() => PesePayClient.ToOmariMsisdn(raw));
+    }
+
     [Fact]
     public async Task Omari_Payment_Sends_International_Number()
     {
@@ -196,8 +206,11 @@ public class CodeMethodTests
         handler.Payment = PaymentReply();
 
         var result = await client.InitiateSeamlessPaymentAsync(Request(PaymentMethodCode.InnBucks, 0.5m));
+        await client.InitiateSeamlessPaymentAsync(Request(PaymentMethodCode.InnBucks, 0.5m));
 
         Assert.True(result.IsSuccess);
+        // The failure is remembered, not retried before every payment.
+        Assert.Equal(1, handler.MethodsCalls);
     }
 
     [Fact]
@@ -227,6 +240,15 @@ public class CodeMethodTests
         Assert.False(result.Data!.IsPaid);
         Assert.Equal("DECLINED", result.Data.TransactionStatus);
         Assert.Equal("Invalid OTP", result.Data.PaymentProviderMessage);
+    }
+
+    [Fact]
+    public async Task ChargeOmariOtp_Throws_On_A_2xx_Without_Status()
+    {
+        var (client, handler) = NewClient();
+        handler.Charge = "{}";
+
+        await Assert.ThrowsAsync<PesePayException>(() => client.ChargeOmariOtpAsync("REF-1", "123456"));
     }
 
     [Fact]
