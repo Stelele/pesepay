@@ -23,9 +23,8 @@ public interface IPesePayClient
         RedirectPaymentRequest request, CancellationToken ct = default);
 
     /// <summary>
-    /// Makes a seamless (server-to-server) payment for mobile money or card.
-    /// Set <see cref="SeamlessPaymentRequest.Card"/> for card payments or
-    /// <see cref="SeamlessPaymentRequest.PhoneNumber"/> for mobile money.
+    /// Makes a seamless (server-to-server) wallet payment: EcoCash, InnBucks, Omari or PayGo.
+    /// Cards are not available this way; use <see cref="InitiateRedirectPaymentAsync"/>.
     /// </summary>
     /// <param name="request">The seamless payment request details.</param>
     /// <param name="ct">Cancellation token.</param>
@@ -33,7 +32,10 @@ public interface IPesePayClient
     /// <remarks>
     /// <para>The amount is checked against PesePay's current range for the method (fetched from
     /// <see cref="GetPaymentMethodsAsync"/> and cached for an hour) and a <see cref="PesePayException"/>
-    /// is thrown if it is outside it.</para>
+    /// is thrown if it is outside it. EcoCash has only a minimum: above its ceiling PesePay collects
+    /// the payment in parts, one PIN prompt each.</para>
+    /// <para>A 200 does not mean paid: the status is usually still in progress. Wait for the callback
+    /// or poll until <see cref="PaymentResponse.IsTerminal"/>.</para>
     /// <para>InnBucks and Omari send no approval prompt to the phone. For InnBucks, show the customer
     /// <see cref="PaymentResponse.InnBucksCode"/> (and/or <see cref="PaymentResponse.InnBucksQrCodePng"/>).
     /// For Omari, collect the SMS code and call <see cref="ChargeOmariOtpAsync"/>; Omari phone numbers
@@ -57,6 +59,26 @@ public interface IPesePayClient
     /// <param name="ct">Cancellation token.</param>
     Task<PesepayResult<OmariChargeResponse>> ChargeOmariOtpAsync(
         string referenceNumber, string otp, CancellationToken ct = default);
+
+    /// <summary>
+    /// Handles a result callback: checks the <c>Authorization</c> header against this client's
+    /// integration key, reads the reference number from the plain-JSON body, and returns
+    /// PesePay's authenticated status for it. Act on the returned status, not on the callback body.
+    /// </summary>
+    /// <remarks>
+    /// <para>PesePay posts the callback once, unsigned and unencrypted, when a transaction reaches a
+    /// final status, and never retries; run a reconciliation job with
+    /// <see cref="CheckPaymentStatusAsync"/> as well. See https://developers.pesepay.com/webhooks/verifying-callbacks/.</para>
+    /// <para>A missing header is allowed (PesePay occasionally can't send one); a wrong one throws
+    /// <see cref="PesePayException"/>, as does a body that isn't a PesePay result. Before fulfilling,
+    /// match the reference to your order, compare <see cref="PaymentStatus.AmountDetails"/> with it,
+    /// and skip references you have already processed.</para>
+    /// </remarks>
+    /// <param name="body">The raw request body.</param>
+    /// <param name="authorizationHeader">The request's <c>Authorization</c> header, or null.</param>
+    /// <param name="ct">Cancellation token.</param>
+    Task<PesepayResult<PaymentStatus>> VerifyCallbackAsync(
+        string body, string? authorizationHeader, CancellationToken ct = default);
 
     /// <summary>
     /// Checks the status of a payment by its reference number.

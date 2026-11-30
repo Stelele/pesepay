@@ -20,4 +20,10 @@ public record Transaction(
     /// The URL the customer will be returned to after payment. Set by <see cref="IPesePayClient"/> before initiating.
     /// </summary>
     public string? ReturnUrl { get; set; }
+
+    /// <summary>Optional PesePay method code (e.g. PZW204) that opens the hosted page on that method.</summary>
+    public string? PaymentMethodCode { get; set; }
+
+    /// <summary>Optional string key/value pairs carried on the transaction.</summary>
+    public IReadOnlyDictionary<string, string>? PaymentMetadata { get; set; }
 }

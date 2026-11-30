@@ -27,7 +27,30 @@ public record PaymentResponse(
     IReadOnlyDictionary<string, JsonElement>? TransactionMetadata = null)
 {
     /// <summary>True if the payment was successful (<see cref="TransactionStatus"/> is "SUCCESS").</summary>
-    public bool IsPaid => TransactionStatus == "SUCCESS";
+    public bool IsPaid => TransactionStatuses.IsPaid(TransactionStatus);
+
+    /// <summary>
+    /// Amounts and fees on the transaction. Compare <see cref="Domain.AmountDetails.Amount"/> and
+    /// <see cref="Domain.AmountDetails.CurrencyCode"/> to your order before fulfilling.
+    /// </summary>
+    public AmountDetails? AmountDetails { get; init; }
+
+    /// <summary>
+    /// True once the status is final (paid or not): stop polling. See <see cref="TransactionStatuses"/>.
+    /// </summary>
+    public bool IsTerminal => TransactionStatuses.IsTerminal(TransactionStatus);
+
+    /// <summary>
+    /// Split payments only: the amount before the master merchant's share was added. Under an
+    /// <c>ADD_ON</c> arrangement reconcile your order total against this, not
+    /// <see cref="Domain.AmountDetails.Amount"/>. Null when the application has no split.
+    /// </summary>
+    [JsonIgnore]
+    public decimal? SplitPrincipalAmount =>
+        decimal.TryParse(Domain.TransactionMetadata.Text(TransactionMetadata, "splitPrincipalAmount"),
+            System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var v)
+            ? v : null;
+
 
     /// <summary>
     /// InnBucks only: the short code the customer enters after dialling *569# (or in the

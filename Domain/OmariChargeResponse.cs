@@ -17,5 +17,8 @@ public record OmariChargeResponse(
     string? PaymentProviderReference = null)
 {
     /// <summary>True if the wallet was debited (<see cref="TransactionStatus"/> is "SUCCESS").</summary>
-    public bool IsPaid => TransactionStatus == "SUCCESS";
+    public bool IsPaid => TransactionStatuses.IsPaid(TransactionStatus);
+
+    /// <summary>True once the status is final. A wrong code ends the payment; start a new one.</summary>
+    public bool IsTerminal => TransactionStatuses.IsTerminal(TransactionStatus);
 }

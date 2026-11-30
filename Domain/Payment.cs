@@ -34,4 +34,7 @@ public record Payment(
 
     /// <summary>The URL PesePay posts the payment result to. Set by <see cref="IPesePayClient"/>.</summary>
     public string? ResultUrl { get; set; }
+
+    /// <summary>Optional string key/value pairs carried on the transaction.</summary>
+    public IReadOnlyDictionary<string, string>? PaymentMetadata { get; set; }
 }

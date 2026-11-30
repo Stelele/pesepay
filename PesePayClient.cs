@@ -22,6 +22,7 @@ public class PesePayClient : IPesePayClient
     private readonly string? _resultUrl;
     private readonly string? _returnUrl;
     private readonly EnvironmentType _environment;
+    private readonly string? _integrationKey;
 
     // Per-currency amount limits from GetPaymentMethodsAsync, keyed by PesePay method code.
     // PesePay changes limits without updating its docs (live EcoCash USD allows $0.01 where the
@@ -47,6 +48,7 @@ public class PesePayClient : IPesePayClient
         string? returnUrl = null)
     {
         _crypto = new AesCbcPayloadCrypto(encryptionKey);
+        _integrationKey = integrationKey;
         _resultUrl = resultUrl;
         _returnUrl = returnUrl;
         _environment = environment;
@@ -64,9 +66,11 @@ public class PesePayClient : IPesePayClient
         HttpClient httpClient,
         EnvironmentType environment = EnvironmentType.Sandbox,
         string? resultUrl = null,
-        string? returnUrl = null)
+        string? returnUrl = null,
+        string? integrationKey = null)
     {
         _crypto = crypto;
+        _integrationKey = integrationKey;
         _httpClient = httpClient;
         _httpClient.BaseAddress ??= new Uri(GetBaseUrl(environment));
         _resultUrl = resultUrl;
@@ -82,6 +86,11 @@ public class PesePayClient : IPesePayClient
     };
 
     private string MakePaymentPath => "v2/payments/make-payment";
+
+    // Methods whose make-payment request needs no fields (send {}): the customer approves
+    // with a code instead of a phone prompt. https://developers.pesepay.com/api/make-payment/
+    private static readonly HashSet<PaymentMethodCode> MethodsWithoutRequiredFields =
+        [PaymentMethodCode.InnBucks, PaymentMethodCode.PayGo];
 
     private static readonly Dictionary<(PaymentMethodCode, CurrencyCode), string> _methodCodes = new()
     {
@@ -127,7 +136,9 @@ public class PesePayClient : IPesePayClient
     /// <summary>
     /// Throws if <paramref name="amount"/> is outside PesePay's current range for the method.
     /// PesePay otherwise rejects it with a bare 400. If the limits can't be fetched the check is
-    /// skipped and PesePay remains the judge.
+    /// skipped and PesePay remains the judge. EcoCash has no upper bound here: above its ceiling
+    /// PesePay collects the payment in several parts, one PIN prompt each
+    /// (https://developers.pesepay.com/payment-methods/ecocash/#payments-above-the-limit).
     /// </summary>
     private async Task EnsureAmountInRangeAsync(
         PaymentMethodCode method, string methodCode, CurrencyCode currency, decimal amount, CancellationToken ct)
@@ -135,6 +146,12 @@ public class PesePayClient : IPesePayClient
         var limits = await GetLimitsAsync(currency, ct);
         if (limits is null || !limits.TryGetValue(methodCode, out var range))
             return;
+        if (method == PaymentMethodCode.EcoCash)
+        {
+            if (amount < range.Min)
+                throw new PesePayException($"{method} payments must be at least {range.Min:0.00} {currency}.");
+            return;
+        }
         if (amount < range.Min || amount > range.Max)
             throw new PesePayException(
                 $"{method} payments must be between {range.Min:0.00} and {range.Max:0.00} {currency}.");
@@ -169,13 +186,47 @@ public class PesePayClient : IPesePayClient
         return byCode;
     }
 
+    /// <summary>
+    /// PesePay errors are plain JSON <c>{timestamp, message, description, status}</c>, never
+    /// encrypted; several validation failures are joined into one <c>message</c> with ';'.
+    /// The message (and the description when there is one) becomes the exception message, and
+    /// the HTTP status is kept on <see cref="PesePayException.StatusCode"/>.
+    /// See https://developers.pesepay.com/api/errors/.
+    /// </summary>
     private static async Task EnsureSuccessAsync(HttpResponseMessage response)
     {
-        if (!response.IsSuccessStatusCode)
+        if (response.IsSuccessStatusCode)
+            return;
+
+        var body = await response.Content.ReadAsStringAsync();
+        var detail = PesePayErrorMessage(body) ?? $"Body: {body}";
+        throw new HttpRequestException(
+            $"PesePay returned {(int)response.StatusCode} ({response.ReasonPhrase}): {detail}",
+            null,
+            response.StatusCode);
+    }
+
+    private static string? PesePayErrorMessage(string body)
+    {
+        try
         {
-            var body = await response.Content.ReadAsStringAsync();
-            throw new HttpRequestException(
-                $"Response status code does not indicate success: {(int)response.StatusCode} ({response.ReasonPhrase}). Body: {body}");
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object
+                || !doc.RootElement.TryGetProperty("message", out var message)
+                || message.ValueKind != JsonValueKind.String
+                || string.IsNullOrWhiteSpace(message.GetString()))
+                return null;
+
+            var text = message.GetString()!.Trim();
+            if (doc.RootElement.TryGetProperty("description", out var description)
+                && description.ValueKind == JsonValueKind.String
+                && !string.IsNullOrWhiteSpace(description.GetString()))
+                text += $" ({description.GetString()!.Trim()})";
+            return text;
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 
@@ -212,7 +263,9 @@ public class PesePayClient : IPesePayClient
             request.MerchantReference)
         {
             ResultUrl = _resultUrl,
-            ReturnUrl = _returnUrl
+            ReturnUrl = _returnUrl,
+            PaymentMethodCode = request.Method is { } method ? GetPaymentMethodCode(method, request.Currency) : null,
+            PaymentMetadata = request.Metadata is { Count: > 0 } ? request.Metadata : null
         };
 
         var payload = _crypto.Encrypt(JsonSerializer.Serialize(transaction, _jsonOptions));
@@ -258,11 +311,13 @@ public class PesePayClient : IPesePayClient
             ReturnUrl = _returnUrl,
             ReasonForPayment = request.Reason,
             AmountDetails = new Amount(request.Amount, request.Currency),
-            MerchantReference = request.MerchantReference
+            MerchantReference = request.MerchantReference,
+            PaymentMetadata = request.Metadata is { Count: > 0 } ? request.Metadata : null
         };
 
         var fields = new Dictionary<string, string>();
 
+#pragma warning disable CS0618 // deprecated seamless card path, kept for existing callers
         if (request.Card != null)
         {
             fields["creditCardNumber"] = request.Card.Number;
@@ -275,11 +330,11 @@ public class PesePayClient : IPesePayClient
         {
             fields["customerPhoneNumber"] = phoneNumber;
         }
-        else
+        else if (!MethodsWithoutRequiredFields.Contains(request.Method))
         {
-            throw new PesePayException(
-                "Seamless payment requires either a Card (for card payments) or PhoneNumber (for mobile money).");
+            throw new PesePayException($"{request.Method} payments need the customer's PhoneNumber.");
         }
+#pragma warning restore CS0618
 
         payment.PaymentMethodRequiredFields = fields;
         payment.PaymentRequestFields = fields;
@@ -350,6 +405,20 @@ public class PesePayClient : IPesePayClient
         {
             throw new PesePayException(ex.Message, ex);
         }
+    }
+
+    public async Task<PesepayResult<PaymentStatus>> VerifyCallbackAsync(
+        string body, string? authorizationHeader, CancellationToken ct = default)
+    {
+        // PesePay sends our own integration key. Occasionally it can't and sends no header; the
+        // status check below still guards that case, so only a *wrong* key is refused.
+        if (!string.IsNullOrEmpty(authorizationHeader) && !string.IsNullOrEmpty(_integrationKey)
+            && !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+                Encoding.UTF8.GetBytes(authorizationHeader.Trim()), Encoding.UTF8.GetBytes(_integrationKey)))
+            throw new PesePayException("The callback's Authorization header is not this application's integration key.");
+
+        var callback = PesePayCallback.Parse(body);
+        return await CheckPaymentStatusAsync(callback.ReferenceNumber, ct);
     }
 
     public async Task<PesepayResult<PaymentStatus>> CheckPaymentStatusAsync(
