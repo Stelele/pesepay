@@ -11,6 +11,7 @@ public class IPesePayClientTests
     [InlineData("PollPaymentAsync")]
     [InlineData("GetActiveCurrenciesAsync")]
     [InlineData("GetPaymentMethodsAsync")]
+    [InlineData("ChargeOmariOtpAsync")]
     public void Interface_Defines_Member(string memberName)
     {
         var members = typeof(IPesePayClient).GetMembers()
