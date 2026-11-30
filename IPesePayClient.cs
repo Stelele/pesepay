@@ -30,8 +30,33 @@ public interface IPesePayClient
     /// <param name="request">The seamless payment request details.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A result containing the reference number, poll URL, and payment status on success.</returns>
+    /// <remarks>
+    /// <para>The amount is checked against PesePay's current range for the method (fetched from
+    /// <see cref="GetPaymentMethodsAsync"/> and cached for an hour) and a <see cref="PesePayException"/>
+    /// is thrown if it is outside it.</para>
+    /// <para>InnBucks and Omari send no approval prompt to the phone. For InnBucks, show the customer
+    /// <see cref="PaymentResponse.InnBucksCode"/> (and/or <see cref="PaymentResponse.InnBucksQrCodePng"/>).
+    /// For Omari, collect the SMS code and call <see cref="ChargeOmariOtpAsync"/>; Omari phone numbers
+    /// are sent as 2637XXXXXXXX.</para>
+    /// </remarks>
     Task<PesepayResult<PaymentResponse>> InitiateSeamlessPaymentAsync(
         SeamlessPaymentRequest request, CancellationToken ct = default);
+
+    /// <summary>
+    /// Omari's second step. Omari sends no approval prompt: <see cref="InitiateSeamlessPaymentAsync"/>
+    /// only makes Omari text the customer a 6-digit code (quoting <see cref="PaymentResponse.OmariOtpReference"/>).
+    /// Posting that code here is what debits the wallet.
+    /// </summary>
+    /// <remarks>
+    /// Production only: the PesePay sandbox has no Omari. A wrong code ends the transaction
+    /// (typically "DECLINED" or "AUTHORIZATION_FAILED"); start a new payment rather than retry.
+    /// Confirm the outcome with <see cref="CheckPaymentStatusAsync"/> or the result callback.
+    /// </remarks>
+    /// <param name="referenceNumber">The <see cref="PaymentResponse.ReferenceNumber"/> of the Omari payment.</param>
+    /// <param name="otp">The 6-digit code from the customer's SMS.</param>
+    /// <param name="ct">Cancellation token.</param>
+    Task<PesepayResult<OmariChargeResponse>> ChargeOmariOtpAsync(
+        string referenceNumber, string otp, CancellationToken ct = default);
 
     /// <summary>
     /// Checks the status of a payment by its reference number.

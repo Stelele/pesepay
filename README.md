@@ -201,7 +201,7 @@ return Redirect(data.RedirectUrl.ToString());
 
 Server-to-server for mobile money or card payments. Set either `PhoneNumber` **or** `Card` — never both.
 
-### Mobile Money (EcoCash, InnBucks, Omari, PayGo)
+### Mobile Money (EcoCash, PayGo)
 
 ```csharp
 var client = new PesePayClient(
@@ -225,6 +225,61 @@ if (result.Data is { IsPaid: true })
     // Payment successful
 }
 ```
+
+### InnBucks (show the customer a code)
+
+InnBucks sends **no prompt** to the customer's phone. PesePay returns a short code and a QR image;
+the customer dials `*569#` (or opens the InnBucks app), chooses Pay and enters the code, or scans the QR
+with the app. Show both, then poll as usual.
+
+```csharp
+var result = await client.InitiateSeamlessPaymentAsync(new SeamlessPaymentRequest(
+    Method: PaymentMethodCode.InnBucks,
+    Currency: CurrencyCode.USD,
+    Amount: 5m,
+    Reason: "Invoice #457",
+    MerchantReference: "ORDER-457",
+    Email: "customer@example.com",
+    PhoneNumber: "0771234567"));
+
+var code = result.Data!.InnBucksCode;          // e.g. "774080501"
+var qrPng = result.Data.InnBucksQrCodePng;     // base64 PNG, or null
+// <img src="data:image/png;base64,{qrPng}"> plus "Dial *569#, choose Pay, enter {code}"
+```
+
+### Omari (collect the SMS code)
+
+Omari also sends **no prompt**. Initiating the payment makes Omari text the customer a 6-digit code;
+the wallet is only debited when you submit that code with `ChargeOmariOtpAsync`. Phone numbers are sent
+in the international form Omari requires (`2637XXXXXXXX`), so `0771234567` is fine to pass.
+
+```csharp
+var result = await client.InitiateSeamlessPaymentAsync(new SeamlessPaymentRequest(
+    Method: PaymentMethodCode.Omari,
+    Currency: CurrencyCode.USD,
+    Amount: 5m,
+    Reason: "Invoice #458",
+    MerchantReference: "ORDER-458",
+    Email: "customer@example.com",
+    PhoneNumber: "0771234567"));
+
+// Ask the customer for the code in the SMS that quotes result.Data!.OmariOtpReference (e.g. "LK1V").
+var charge = await client.ChargeOmariOtpAsync(result.Data!.ReferenceNumber, otpFromCustomer);
+if (charge.Data is { IsPaid: true })
+{
+    // Paid. Confirm with CheckPaymentStatusAsync or your result callback as usual.
+}
+```
+
+> **Note:** a wrong code ends the transaction (`DECLINED` / `AUTHORIZATION_FAILED`); start a new payment.
+> `ChargeOmariOtpAsync` is production-only: the PesePay sandbox has no Omari (or InnBucks).
+
+### Amount limits
+
+`InitiateSeamlessPaymentAsync` checks the amount against PesePay's current minimum and maximum for the
+method and throws `PesePayException` if it's outside them. The limits come from `GetPaymentMethodsAsync`
+(cached for an hour), not from the docs, which lag behind: the live EcoCash USD minimum is $0.01 although
+the docs say $1. If the limits can't be fetched, the payment goes ahead and PesePay decides.
 
 ### Card (Visa, MasterCard, Zimswitch)
 
