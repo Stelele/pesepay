@@ -295,8 +295,21 @@ public class DocsParityTests
     {
         var (client, handler) = NewClient();
 
-        await Assert.ThrowsAsync<PesePayException>(() => client.VerifyCallbackAsync(CallbackBody, "forged"));
+        await Assert.ThrowsAsync<PesePayCallbackRejectedException>(() => client.VerifyCallbackAsync(CallbackBody, "forged"));
 
+        Assert.Null(handler.LastCheckedReference);
+    }
+
+    [Fact]
+    public async Task Verify_Callback_Without_An_Integration_Key_Fails_Instead_Of_Accepting_Any_Header()
+    {
+        var crypto = new AesCbcPayloadCrypto(Key);
+        var handler = new Handler(crypto);
+        var client = new PesePayClient(crypto, new HttpClient(handler) { BaseAddress = new Uri("https://api.example.com/") });
+
+        var ex = await Assert.ThrowsAsync<PesePayException>(() => client.VerifyCallbackAsync(CallbackBody, "anything"));
+
+        Assert.IsNotType<PesePayCallbackRejectedException>(ex);
         Assert.Null(handler.LastCheckedReference);
     }
 

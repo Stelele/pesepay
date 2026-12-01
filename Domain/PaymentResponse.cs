@@ -47,9 +47,7 @@ public record PaymentResponse(
     /// </summary>
     [JsonIgnore]
     public decimal? SplitPrincipalAmount =>
-        decimal.TryParse(Domain.TransactionMetadata.Text(TransactionMetadata, "splitPrincipalAmount"),
-            System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var v)
-            ? v : null;
+        Domain.TransactionMetadata.Decimal(TransactionMetadata, "splitPrincipalAmount");
 
 
     /// <summary>

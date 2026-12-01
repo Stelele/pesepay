@@ -36,6 +36,12 @@ internal static partial class TransactionMetadata
         return string.IsNullOrWhiteSpace(text) ? null : text.Trim();
     }
 
+    internal static decimal? Decimal(IReadOnlyDictionary<string, JsonElement>? metadata, string key) =>
+        decimal.TryParse(Text(metadata, key), System.Globalization.NumberStyles.Number,
+            System.Globalization.CultureInfo.InvariantCulture, out var value)
+            ? value
+            : null;
+
     /// <summary>The QR only ever ends up in a <c>data:</c> URL, so anything but base64 is dropped.</summary>
     internal static string? Base64Png(IReadOnlyDictionary<string, JsonElement>? metadata, string key)
     {

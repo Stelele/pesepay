@@ -150,9 +150,13 @@ public class PesePayController(IPesePayClient pesepay, IOrders orders) : Control
         {
             status = (await pesepay.VerifyCallbackAsync(body, Request.Headers.Authorization)).Data!;
         }
+        catch (PesePayCallbackRejectedException)
+        {
+            return Unauthorized();  // not from PesePay
+        }
         catch (PesePayException)
         {
-            return Unauthorized();  // wrong key, or not a PesePay result
+            return Ok();  // not a PesePay result, or the status check failed: the reconciliation job settles it
         }
 
         var order = await orders.FindByReferenceAsync(status.ReferenceNumber);
@@ -181,7 +185,9 @@ public class PesePayController(IPesePayClient pesepay, IOrders orders) : Control
 > - Make settling idempotent on `ReferenceNumber`: the callback and the job will sometimes both see a result.
 > - A missing `Authorization` header is allowed (PesePay occasionally can't send one); the status check still guards it.
 > - `AmountDetails.Amount` is the amount before PesePay's fee (`TransactionServiceFee`), so compare it to your order total.
-> - For local development, use a tunnel (ngrok, dev tunnels) to expose a public HTTPS endpoint.
+> - URL-encode anything you put in `resultUrl`'s query string (`Uri.EscapeDataString`). PesePay accepts a
+>   `resultUrl` containing a raw space but never calls it; there's no error, the callback just doesn't arrive.
+> - For local development, use a tunnel (ngrok, dev tunnels, `cloudflared tunnel --url`) to expose a public HTTPS endpoint.
 >
 > See [Verifying callbacks](https://developers.pesepay.com/webhooks/verifying-callbacks/) and
 > [Retries & reliability](https://developers.pesepay.com/webhooks/retries/).

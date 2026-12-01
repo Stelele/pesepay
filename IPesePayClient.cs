@@ -70,7 +70,8 @@ public interface IPesePayClient
     /// final status, and never retries; run a reconciliation job with
     /// <see cref="CheckPaymentStatusAsync"/> as well. See https://developers.pesepay.com/webhooks/verifying-callbacks/.</para>
     /// <para>A missing header is allowed (PesePay occasionally can't send one); a wrong one throws
-    /// <see cref="PesePayException"/>, as does a body that isn't a PesePay result. Before fulfilling,
+    /// <see cref="PesePayCallbackRejectedException"/> (answer 401). A body that isn't a PesePay
+    /// result, or a client built without an integration key, throws <see cref="PesePayException"/>. Before fulfilling,
     /// match the reference to your order, compare <see cref="PaymentStatus.AmountDetails"/> with it,
     /// and skip references you have already processed.</para>
     /// </remarks>

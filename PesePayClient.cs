@@ -410,12 +410,16 @@ public class PesePayClient : IPesePayClient
     public async Task<PesepayResult<PaymentStatus>> VerifyCallbackAsync(
         string body, string? authorizationHeader, CancellationToken ct = default)
     {
+        if (string.IsNullOrEmpty(_integrationKey))
+            throw new PesePayException(
+                "VerifyCallbackAsync needs the client's integration key to authenticate the callback's Authorization header.");
+
         // PesePay sends our own integration key. Occasionally it can't and sends no header; the
         // status check below still guards that case, so only a *wrong* key is refused.
-        if (!string.IsNullOrEmpty(authorizationHeader) && !string.IsNullOrEmpty(_integrationKey)
+        if (!string.IsNullOrEmpty(authorizationHeader)
             && !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
                 Encoding.UTF8.GetBytes(authorizationHeader.Trim()), Encoding.UTF8.GetBytes(_integrationKey)))
-            throw new PesePayException("The callback's Authorization header is not this application's integration key.");
+            throw new PesePayCallbackRejectedException();
 
         var callback = PesePayCallback.Parse(body);
         return await CheckPaymentStatusAsync(callback.ReferenceNumber, ct);
