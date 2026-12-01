@@ -1,5 +1,7 @@
 using PesePay.Domain;
 
+#pragma warning disable CS0618 // the deprecated seamless card path is still tested
+
 namespace PesePay.Tests.Integration;
 
 public class SandboxDiscoveryTests

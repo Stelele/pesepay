@@ -119,21 +119,25 @@ public class PaymentController : ControllerBase
 
 | Flow | Description | Use When | URLs Required |
 |------|------------|----------|---------------|
-| **Redirect** | PesePay hosts the checkout page. Customer is redirected to complete payment. | Card payments, or when you want minimal PCI scope. | `resultUrl` + `returnUrl` |
-| **Seamless** | Server-to-server. You build the checkout UI. Customer receives a USSD push (mobile money) or enters card details on your page. | Mobile money (EcoCash, etc.), or when you want full UX control. | `resultUrl` |
+| **Redirect** | PesePay hosts the checkout page. Customer is redirected to complete payment. | **Cards (Visa, MasterCard, Zimswitch) — the only way to take them**, or when you want minimal PCI scope. | `resultUrl` + `returnUrl` |
+| **Seamless** | Server-to-server. You build the checkout UI. EcoCash pushes a PIN prompt; InnBucks and Omari give the customer a code instead. | Wallets (EcoCash, InnBucks, Omari, PayGo) when you want full UX control. | `resultUrl` |
 
-**For production, prefer webhooks over polling** for payment status updates.
+**Use both the callback and polling.** PesePay sends the callback once and never retries, so a reconciliation
+job that checks unpaid orders is a required part of a correct integration, not a fallback.
 
 ---
 
 ## Webhooks (Receiving Callbacks)
 
-PesePay sends a POST request to your `resultUrl` when a payment completes. This is how you get notified of payment success without polling.
+PesePay POSTs to your `resultUrl` **once**, when a transaction reaches a final status. The body is the
+transaction result as **plain JSON** (unlike API replies, it is not encrypted), and the `Authorization`
+header carries your own integration key. The body is unsigned, so `VerifyCallbackAsync` checks the header
+and then asks PesePay for the authenticated status; act on what it returns, not on the body.
 
 ```csharp
 [ApiController]
 [Route("api/[controller]")]
-public class PesePayController : ControllerBase
+public class PesePayController(IPesePayClient pesepay, IOrders orders) : ControllerBase
 {
     [HttpPost("callback")]
     public async Task<IActionResult> Callback()
@@ -141,34 +145,52 @@ public class PesePayController : ControllerBase
         using var reader = new StreamReader(Request.Body);
         var body = await reader.ReadToEndAsync();
 
-        // Request body is a JSON envelope: {"payload": "<base64-encrypted>"}
-        var envelope = JsonSerializer.Deserialize<JsonElement>(body);
-        var encryptedPayload = envelope.GetProperty("payload").GetString()!;
-
-        // Decrypt with your encryption key
-        var crypto = new AesCbcPayloadCrypto("YOUR_ENCRYPTION_KEY");
-        var json = crypto.Decrypt(encryptedPayload);
-        var status = JsonSerializer.Deserialize<PaymentStatus>(json)!;
-
-        if (status.IsPaid)
+        PaymentStatus status;
+        try
         {
-            // Fulfill the order
+            status = (await pesepay.VerifyCallbackAsync(body, Request.Headers.Authorization)).Data!;
+        }
+        catch (PesePayCallbackRejectedException)
+        {
+            return Unauthorized();  // not from PesePay
+        }
+        catch (PesePayException)
+        {
+            return Ok();  // not a PesePay result, or the status check failed: the reconciliation job settles it
         }
 
-        // Return 200 OK to acknowledge (otherwise PesePay retries)
+        var order = await orders.FindByReferenceAsync(status.ReferenceNumber);
+        if (order is null || order.IsSettled)
+            return Ok();  // not ours, or already handled: never create anything from a callback
+
+        if (status.IsPaid
+            && status.AmountDetails is { } paid
+            && paid.Amount >= order.Total && paid.CurrencyCode == order.Currency)
+        {
+            await orders.MarkPaidAsync(order);
+        }
+        else if (status.IsTerminal)
+        {
+            await orders.MarkUnpaidAsync(order);
+        }
+
         return Ok();
     }
 }
 ```
 
-> **Note:** Add `using PesePay.Crypto;` and `using PesePay.Domain;` for `AesCbcPayloadCrypto` and `PaymentStatus`.
-
 > **Important:**
-> - PesePay may send the same callback multiple times — always check `ReferenceNumber` and skip if already processed.
-> - A successfully decrypted payload was encrypted with your shared secret key (AES-CBC, key length determines cipher strength). This provides confidentiality. Verify the payload structure and reference number after decryption.
-> - **Keep your encryption key secret.** If compromised, rotate it in the PesePay dashboard and update your configuration.
-> - For local development, use ngrok or dev tunnels to expose a public HTTPS endpoint.
-> - If you cannot expose a public endpoint, use polling (see [Checking Payment Status](#checking-payment-status)) instead.
+> - **There is no retry.** If your endpoint is down or slow, that callback is lost. Run a job every few minutes
+>   that calls `CheckPaymentStatusAsync` for orders still awaiting payment, and settle through the same code.
+> - Make settling idempotent on `ReferenceNumber`: the callback and the job will sometimes both see a result.
+> - A missing `Authorization` header is allowed (PesePay occasionally can't send one); the status check still guards it.
+> - `AmountDetails.Amount` is the amount before PesePay's fee (`TransactionServiceFee`), so compare it to your order total.
+> - URL-encode anything you put in `resultUrl`'s query string (`Uri.EscapeDataString`). PesePay accepts a
+>   `resultUrl` containing a raw space but never calls it; there's no error, the callback just doesn't arrive.
+> - For local development, use a tunnel (ngrok, dev tunnels, `cloudflared tunnel --url`) to expose a public HTTPS endpoint.
+>
+> See [Verifying callbacks](https://developers.pesepay.com/webhooks/verifying-callbacks/) and
+> [Retries & reliability](https://developers.pesepay.com/webhooks/retries/).
 
 ---
 
@@ -195,11 +217,28 @@ var data = result.Data!;
 return Redirect(data.RedirectUrl.ToString());
 ```
 
+Pass `Method` to open the hosted page straight on one method instead of the picker — this is how you take
+a card payment:
+
+```csharp
+var result = await client.InitiateRedirectPaymentAsync(new RedirectPaymentRequest(
+    Amount: 25m,
+    Currency: CurrencyCode.USD,
+    Reason: "Order #790",
+    MerchantReference: "ORDER-790",
+    Method: PaymentMethodCode.Visa));  // or MasterCard, Zimswitch
+```
+
+`returnUrl` is only where the browser lands afterwards; don't mark the order paid there. Wait for the
+callback or check the status.
+
 ---
 
 ## Seamless Payment
 
-Server-to-server for mobile money or card payments. Set either `PhoneNumber` **or** `Card` — never both.
+Server-to-server for wallets: EcoCash, InnBucks, Omari and PayGo. EcoCash and Omari need `PhoneNumber`;
+InnBucks and PayGo need none. A successful call does **not** mean paid — the status is usually still in
+progress. Wait for the callback, or poll until `IsTerminal`.
 
 ### Mobile Money (EcoCash, PayGo)
 
@@ -281,40 +320,32 @@ method and throws `PesePayException` if it's outside them. The limits come from 
 (cached for an hour), not from the docs, which lag behind: the live EcoCash USD minimum is $0.01 although
 the docs say $1. If the limits can't be fetched, the payment goes ahead and PesePay decides.
 
-### Card (Visa, MasterCard, Zimswitch)
+**EcoCash has only a minimum.** Above its ceiling ($500, or 8,000 ZiG) PesePay collects the payment in
+several parts, and the customer approves one PIN prompt per part — tell them to expect that. You still see
+one transaction. If any part fails, the paid parts are refunded and the transaction ends `REVERSED`; a
+`FAILED` large EcoCash payment means a refund failed too, so reconcile it with PesePay support.
+
+### Payment metadata and split payments
+
+`Metadata` (on both request types) is a set of string key/value pairs carried on the transaction and
+returned in `TransactionMetadata`. If your application has [split payments](https://developers.pesepay.com/payments/split-payments/)
+set up, **every** request must carry the beneficiary's email, or PesePay refuses it:
 
 ```csharp
-var client = new PesePayClient(
-    "YOUR_INTEGRATION_KEY",
-    "YOUR_ENCRYPTION_KEY",
-    EnvironmentType.Sandbox,
-    resultUrl: "https://example.com/pesepay/callback");
-
-var result = await client.InitiateSeamlessPaymentAsync(new SeamlessPaymentRequest(
-    Method: PaymentMethodCode.Visa,
-    Currency: CurrencyCode.USD,
-    Amount: 10m,
-    Reason: "Card payment",
-    MerchantReference: "ORDER-789",
-    Email: "customer@example.com",
-    CustomerName: "John Doe",
-    Card: new CardDetails(
-        Number: "4867960000005461",     // digits only
-        Cvv: "608",                      // 3-4 digits
-        ExpiryDate: "12/30",            // format: MM/YY
-        HolderName: "John Doe")));       // optional
-
-if (result.Data is { IsPaid: true })
-{
-    // Payment successful
-}
+var request = new SeamlessPaymentRequest(
+    PaymentMethodCode.EcoCash, CurrencyCode.USD, 100m, "Order #1042", "ORDER-1042",
+    "customer@example.com", PhoneNumber: "0771234567",
+    Metadata: new Dictionary<string, string> { ["beneficiaryMerchantEmail"] = "vendor@example.com" });
 ```
 
-> **Warning:** If both `Card` and `PhoneNumber` are set, `Card` takes priority silently — always set only one.
->
-> `PaymentResponse.RedirectUrl` is nullable (null on seamless mobile money). Check before dereferencing.
->
-> **PCI note:** Never log card details.
+Under an `ADD_ON` arrangement the charged amount includes your share; reconcile your order total against
+`PaymentStatus.SplitPrincipalAmount` instead of `AmountDetails.Amount`.
+
+### Cards (Visa, MasterCard, Zimswitch)
+
+PesePay has **no seamless card payments**: card details are entered on its hosted page, which keeps them out
+of your PCI scope. Use a [redirect payment](#redirect-payment) with `Method: PaymentMethodCode.Visa` (or
+`MasterCard`, `Zimswitch`). `SeamlessPaymentRequest.Card` and `CardDetails` are deprecated.
 
 ---
 
@@ -324,9 +355,9 @@ if (result.Data is { IsPaid: true })
 |-----------|-----|-----|
 | `PaymentMethodCode.EcoCash` | PZW211 | PZW201 |
 | `PaymentMethodCode.InnBucks` | PZW212 | — |
-| `PaymentMethodCode.Visa` | PZW204 | — |
-| `PaymentMethodCode.MasterCard` | PZW205 | — |
-| `PaymentMethodCode.Zimswitch` | PZW215 | — |
+| `PaymentMethodCode.Visa` | PZW204 (redirect only) | — |
+| `PaymentMethodCode.MasterCard` | PZW205 (redirect only) | — |
+| `PaymentMethodCode.Zimswitch` | PZW215 (redirect only) | — |
 | `PaymentMethodCode.Omari` | PZW216 | — |
 | `PaymentMethodCode.PayGo` | — | PZW210 |
 
@@ -381,7 +412,13 @@ if (result.Data is { IsPaid: true })
 var result = await client.PollPaymentAsync(new Uri(storedPollUrl));
 ```
 
-> **Polling guidance:** Poll every 10 seconds. If still pending after 30 minutes, treat as failed and investigate. Check PesePay docs for method-specific timeouts. For production, prefer webhooks over polling.
+Stop polling once `IsTerminal` is true. Only `IsPaid` (status `SUCCESS`) means you were paid; every other
+final status is unpaid. `PENDING`, `PROCESSING` and `PARTIALLY_PAID` are still in flight. `TransactionStatuses`
+has every documented status and the same checks for raw strings. `AmountDetails` carries the amount, fee,
+what the customer paid and what you receive.
+
+> **Polling guidance:** Poll every few seconds, backing off, and stop at a final status. Give unpaid orders an
+> expiry in your own system rather than polling forever.
 >
 > **Note:** `PesepayResult<T>.IsSuccess` is always `true` when no exception is thrown. The `IsSuccess` property and `Fail()` factory exist for API resilience but are not typically needed. Checking `IsSuccess` is harmless but unnecessary — a result without a thrown exception means success.
 
@@ -431,7 +468,15 @@ catch (OperationCanceledException)
 
 ## Error Handling
 
-All failure paths throw `PesePayException` (wraps `HttpRequestException` for transport errors, thrown directly for configuration errors). Catch `PesePayException` for all failure cases.
+All failure paths throw `PesePayException` (wraps `HttpRequestException` for transport errors, thrown directly
+for configuration errors). Catch `PesePayException` for all failure cases.
+
+When PesePay rejects a request, the exception's `Message` carries PesePay's own `message` (several validation
+errors arrive joined with `;`) and `StatusCode` holds the HTTP status. PesePay has no error codes beyond that,
+so branch on `StatusCode` — 400 means fix the request, 401/403 check the key, 404 an unknown reference, 500 a
+server or decryption failure — and log the message rather than matching on its text.
+
+A declined or timed-out payment is **not** an exception: the call succeeds and the status says so.
 
 ```csharp
 try
