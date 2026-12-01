@@ -7,6 +7,10 @@ using PesePay.Domain;
 
 namespace PesePay;
 
+/// <summary>
+/// The PesePay API client. Register it with <see cref="ServiceCollectionExtensions.AddPesePay(Microsoft.Extensions.DependencyInjection.IServiceCollection, Action{PesePayConfiguration})"/>
+/// or construct it directly; it is thread-safe and meant to be a singleton.
+/// </summary>
 public class PesePayClient : IPesePayClient
 {
     private static readonly JsonSerializerOptions _jsonOptions = new()
@@ -40,6 +44,12 @@ public class PesePayClient : IPesePayClient
     /// </summary>
     internal const string OmariChargeUrl = "https://api.pesepay.com/api/omari/v1/payments/charge";
 
+    /// <summary>Creates a client for one PesePay merchant application.</summary>
+    /// <param name="integrationKey">The application's integration key from the PesePay dashboard.</param>
+    /// <param name="encryptionKey">The application's encryption key from the PesePay dashboard.</param>
+    /// <param name="environment">Sandbox or production.</param>
+    /// <param name="resultUrl">Where PesePay posts results; required to initiate payments.</param>
+    /// <param name="returnUrl">Where the customer lands after a redirect payment; required for redirect payments.</param>
     public PesePayClient(
         string integrationKey,
         string encryptionKey,
@@ -248,6 +258,7 @@ public class PesePayClient : IPesePayClient
         return responseBody;
     }
 
+    /// <inheritdoc />
     public async Task<PesepayResult<InitiateResponse>> InitiateRedirectPaymentAsync(
         RedirectPaymentRequest request, CancellationToken ct = default)
     {
@@ -292,6 +303,7 @@ public class PesePayClient : IPesePayClient
         }
     }
 
+    /// <inheritdoc />
     public async Task<PesepayResult<PaymentResponse>> InitiateSeamlessPaymentAsync(
         SeamlessPaymentRequest request, CancellationToken ct = default)
     {
@@ -363,6 +375,7 @@ public class PesePayClient : IPesePayClient
         }
     }
 
+    /// <inheritdoc />
     public async Task<PesepayResult<OmariChargeResponse>> ChargeOmariOtpAsync(
         string referenceNumber, string otp, CancellationToken ct = default)
     {
@@ -407,6 +420,7 @@ public class PesePayClient : IPesePayClient
         }
     }
 
+    /// <inheritdoc />
     public async Task<PesepayResult<PaymentStatus>> VerifyCallbackAsync(
         string body, string? authorizationHeader, CancellationToken ct = default)
     {
@@ -425,6 +439,7 @@ public class PesePayClient : IPesePayClient
         return await CheckPaymentStatusAsync(callback.ReferenceNumber, ct);
     }
 
+    /// <inheritdoc />
     public async Task<PesepayResult<PaymentStatus>> CheckPaymentStatusAsync(
         string referenceNumber, CancellationToken ct = default)
     {
@@ -432,6 +447,7 @@ public class PesePayClient : IPesePayClient
         return await PollPaymentAsync(new Uri(url, UriKind.Relative), ct);
     }
 
+    /// <inheritdoc />
     public async Task<PesepayResult<PaymentStatus>> PollPaymentAsync(
         Uri pollUrl, CancellationToken ct = default)
     {
@@ -452,6 +468,7 @@ public class PesePayClient : IPesePayClient
         }
     }
 
+    /// <inheritdoc />
     public async Task<PesepayResult<List<CurrencyInfo>>> GetActiveCurrenciesAsync(
         CancellationToken ct = default)
     {
@@ -471,6 +488,7 @@ public class PesePayClient : IPesePayClient
         }
     }
 
+    /// <inheritdoc />
     public async Task<PesepayResult<List<PaymentMethodInfo>>> GetPaymentMethodsAsync(
         string currencyCode, CancellationToken ct = default)
     {
