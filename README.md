@@ -1,5 +1,5 @@
 [![NuGet](https://img.shields.io/nuget/v/Stelele.PesePay?label=NuGet)](https://www.nuget.org/packages/Stelele.PesePay)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/license/mit)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/Stelele/pesepay/blob/master/LICENSE)
 [![Build](https://github.com/Stelele/pesepay/actions/workflows/ci.yml/badge.svg)](https://github.com/Stelele/pesepay/actions/workflows/ci.yml)
 
 # PesePay for .NET
