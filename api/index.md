@@ -1,40 +1,46 @@
 # PesePay for .NET API Reference
 
-Welcome to the PesePay for .NET API reference documentation.
+Every public type and member of the [Stelele.PesePay](https://www.nuget.org/packages/Stelele.PesePay) package.
+For guides (choosing a flow, callbacks, reconciliation, testing, going live) see the
+[README](https://github.com/Stelele/pesepay#readme).
+
+## Start here
+
+- `IPesePayClient` — every operation: initiate payments, verify callbacks, check status, list currencies and methods.
+- `PesePayClient` — the implementation. Create one and reuse it, or register it with `ServiceCollectionExtensions.AddPesePay`.
+- `PesePayConfiguration` — keys, environment and URLs for dependency injection.
 
 ## Namespaces
 
-- **PesePay** — Main client interface (`IPesePayClient`), implementation (`PesePayClient`), configuration (`PesePayConfiguration`), and DI extensions (`ServiceCollectionExtensions`)
-- **PesePay.Domain** — Request/response models, enums, and result types
-- **PesePay.Crypto** — Encryption interface (`IPayloadCrypto`) and AES-CBC implementation (`AesCbcPayloadCrypto`)
+- **PesePay** — the client, its configuration and DI registration.
+- **PesePay.Domain** — requests, replies, statuses, enums and exceptions.
+- **PesePay.Crypto** — PesePay's payload encryption (`IPayloadCrypto`, `AesCbcPayloadCrypto`). You don't normally use it directly.
 
-## Key Types
+## Requests
 
-### Client Interface
-- `IPesePayClient` — The primary interface with methods for initiating payments, checking status, and discovering currencies/payment methods
-- `PesePayClient` — Default implementation using AES-CBC encrypted HTTP communication
-- `PesePayConfiguration` — Configuration class for ASP.NET Core DI registration
-- `ServiceCollectionExtensions` — Extension methods for registering `IPesePayClient` with the DI container
+- `RedirectPaymentRequest` — PesePay hosts the checkout page. Set `Method` to open on one method; this is how cards are taken.
+- `SeamlessPaymentRequest` — server-to-server wallet payments (EcoCash, InnBucks, Omari).
+- `CardDetails` — **deprecated**: PesePay has no seamless card payments.
 
-### Payment Requests
-- `RedirectPaymentRequest` — Request for hosted checkout (PesePay hosts the payment page)
-- `SeamlessPaymentRequest` — Request for server-to-server payments (you build the checkout UI)
-- `CardDetails` — Card information for seamless card payments
+## Replies
 
-### Responses
-- `InitiateResponse` — Response from redirect payment initiation
-- `PaymentResponse` — Response from seamless payment initiation
-- `PaymentStatus` — Payment status check result
+- `InitiateResponse` — from a redirect payment: `RedirectUrl`, `ReferenceNumber`, `PollUrl`.
+- `PaymentResponse` — from a seamless payment, including the InnBucks code and the Omari OTP reference.
+- `PaymentStatus` — from a status check or `VerifyCallbackAsync`: `IsPaid`, `IsTerminal`, `AmountDetails`.
+- `OmariChargeResponse` — from `ChargeOmariOtpAsync`.
+- `AmountDetails` — amount, fee, what the customer paid and what you receive.
+- `PesePayCallback` — the plain-JSON result callback body.
+- `CurrencyInfo`, `PaymentMethodInfo` — from the discovery calls, with each method's limits and required fields.
 
-### Enums
-- `CurrencyCode` — Supported currencies (USD, ZiG, ZWL)
-- `EnvironmentType` — Sandbox or Production
-- `PaymentMethodCode` — Payment methods (EcoCash, InnBucks, Visa, MasterCard, Zimswitch, Omari, PayGo)
+## Statuses and enums
 
-### Result & Error
-- `PesepayResult<T>` — Generic result wrapper with `IsSuccess`, `Data`, and `ErrorMessage`
-- `PesePayException` — Exception type thrown on all payment errors
+- `TransactionStatuses` — every status as a constant, plus `IsPaid`, `IsTerminal`, `IsTerminalNotPaid` and `IsInProgress`.
+- `PaymentMethodCode` — EcoCash, InnBucks, Visa, MasterCard, Zimswitch, Omari, PayGo.
+- `CurrencyCode` — USD, ZiG (ZWL is deprecated).
+- `EnvironmentType` — Sandbox or Production.
 
-### Cryptography
-- `IPayloadCrypto` — Encryption interface
-- `AesCbcPayloadCrypto` — AES-CBC implementation using the encryption key from your PesePay account
+## Results and errors
+
+- `PesepayResult<T>` — wraps every reply; failures are thrown, so `Data` is set whenever a call returns.
+- `PesePayException` — any PesePay, transport or configuration failure; `StatusCode` holds PesePay's HTTP status.
+- `PesePayCallbackRejectedException` — a callback whose `Authorization` header isn't your integration key; answer 401.
