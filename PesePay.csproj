@@ -19,7 +19,7 @@
     <PackageId>Stelele.PesePay</PackageId>
     <Authors>Gift Mugweni</Authors>
     <Company></Company>
-    <Description>A simple library for handling PesePay integrations.</Description>
+    <Description>PesePay payment gateway client for Zimbabwe: EcoCash, InnBucks, Omari, PayGo, Visa, MasterCard and Zimswitch in USD and ZiG. Redirect and seamless payments, verified result callbacks, status checks, and sandbox support.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/Stelele/pesepay</RepositoryUrl>
     <MinVerTagPrefix>v</MinVerTagPrefix>
